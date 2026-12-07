@@ -27,14 +27,19 @@ async function apiRequest(endpoint, options = {}) {
           Authorization: `Bearer ${token}`,
         },
       })
-    } catch {
+    }  catch {
       if (canRetryNetworkError && attempt < NETWORK_RETRIES) {
         await wait(NETWORK_RETRY_DELAY_MS * attempt)
         continue
       }
 
-      throw new Error('Unable to reach the server. Please try again in a moment.')
-    }
+      const error = new Error(
+        'Unable to reach the server. Please try again in a moment.'
+      )
+
+      error.code = 'NETWORK_ERROR'
+      throw error
+}
 
     const data = await response.json().catch(() => null)
 
