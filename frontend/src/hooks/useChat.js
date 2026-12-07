@@ -15,14 +15,19 @@ function useChat() {
   const [input, setInput] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const [error, setError] = useState('')
+  const [connectionStatus, setConnectionStatus] = useState('checking')
 
   useEffect(() => {
     const loadConversations = async () => {
       try {
         const result = await getConversations()
         setConversations(result.conversations || [])
+        setConnectionStatus('connected')
       } catch (err) {
         setError(err.message)
+        setConnectionStatus(
+          err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+        )
       }
     }
 
@@ -47,8 +52,12 @@ function useChat() {
     try {
       const result = await getMessages(conversationId)
       setMessages(result.data || [])
+      setConnectionStatus('connected')
     } catch (err) {
       setError(err.message)
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
     }
   }
 
@@ -59,6 +68,7 @@ function useChat() {
 
     try {
       await deleteConversationRequest(conversationId)
+      setConnectionStatus('connected')
 
       setConversations((previous) =>
         previous.filter((conversation) => conversation.id !== conversationId)
@@ -71,6 +81,9 @@ function useChat() {
       }
     } catch (err) {
       setError(err.message || 'Failed to delete conversation.')
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
     }
   }
 
@@ -117,6 +130,8 @@ function useChat() {
         throw new Error('The server did not return an AI response.')
       }
 
+      setConnectionStatus('connected')
+
       setMessages((previous) => [
         ...previous.filter((message) => message.id !== temporaryMessage.id),
         userMessage || temporaryMessage,
@@ -124,12 +139,16 @@ function useChat() {
       ])
     } catch (err) {
       setError(err.message || 'Failed to send message.')
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
     } finally {
       setIsTyping(false)
     }
   }
 
   return {
+    connectionStatus,
     conversations,
     setConversations,
     activeConversationId,
