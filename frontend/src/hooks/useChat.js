@@ -100,6 +100,7 @@ function useChat() {
       id: crypto.randomUUID(),
       role: 'user',
       content,
+      created_at: new Date().toISOString(),
     }
 
     setMessages((previous) => [...previous, temporaryMessage])
