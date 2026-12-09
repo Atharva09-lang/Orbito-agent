@@ -76,6 +76,18 @@ export const sendMessageToBackend = (conversationId, content) =>
       metadata: {},
     }),
   })
+
+export const regenerateMessageOnBackend = (
+  conversationId,
+  messageId
+) =>
+  apiRequest(
+    `/messages/${conversationId}/${messageId}/regenerate`,
+    {
+      method: 'POST',
+    }
+  )
+
 export const deleteConversation = (conversationId) =>
   apiRequest(`/conversations/${conversationId}`, {
     method: 'DELETE',

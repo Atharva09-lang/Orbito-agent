@@ -1,6 +1,7 @@
 
 import {
   createMessage,
+  updateAssistantMessage,
   getConversationMessages,
   getRecentConversationMessages,
   markMessageFailed
@@ -210,6 +211,114 @@ export async function getMessagesController(req, res) {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch messages."
+    });
+  }
+}
+
+
+export async function regenerateMessageController(req, res) {
+  try {
+    const userId = req.user.id;
+    const { conversationId, messageId } = req.params;
+
+    const [history, summary] = await Promise.all([
+      getRecentConversationMessages(
+        userId,
+        conversationId,
+        HISTORY_MESSAGE_LIMIT
+      ),
+      getConversationSummary(userId, conversationId)
+    ]);
+
+    if (history.length < 2) {
+      return res.status(404).json({
+        success: false,
+        message: "Message history not found."
+      });
+    }
+
+    const assistantMessage = history[history.length - 1];
+    const previousMessage = history[history.length - 2];
+
+    if (
+      assistantMessage.id !== messageId ||
+      assistantMessage.role !== "assistant" ||
+      previousMessage.role !== "user"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Only the latest assistant response can be regenerated."
+      });
+    }
+
+    const originalUserMessage = previousMessage;
+
+    const previousHistory = history.slice(0, -1);
+
+    const { kept } = selectHistory(previousHistory, summary);
+
+    const messages = [
+      ...kept.filter((message) => message.id !== originalUserMessage.id),
+       originalUserMessage
+    ].map(({ role, content }) => ({
+      role,
+      content
+    }));
+
+    const aiResponse = await runAgent(messages, {
+      userId,
+      conversationId,
+      messageId: originalUserMessage.id,
+      historyMessageIds: kept.map((message) => message.id),
+      conversationSummary: summary?.content ?? null
+    });
+
+    const updatedMessage = await updateAssistantMessage(
+      userId,
+      conversationId,
+      messageId,
+      aiResponse.content,
+      {
+        usage: aiResponse.usage,
+        finishReason: aiResponse.finishReason
+      }
+    );
+
+    if (!updatedMessage) {
+      return res.status(404).json({
+        success: false,
+        message: "Assistant message could not be updated."
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "AI response regenerated successfully.",
+      data: {
+        assistantMessage: updatedMessage
+      }
+    });
+
+  } catch (error) {
+    console.error("Regenerate message error:", error);
+
+    if (error?.code === "GROQ_NOT_CONFIGURED") {
+      return res.status(503).json({
+        success: false,
+        message: "AI service is not configured."
+      });
+    }
+
+    if (isTokenLimitError(error)) {
+      return res.status(429).json({
+        success: false,
+        message: "Token limit exceeded. Please try again later."
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to regenerate response."
     });
   }
 }

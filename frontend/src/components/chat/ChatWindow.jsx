@@ -2,8 +2,11 @@ import { useEffect, useRef } from 'react'
 import MessageBubble from './MessageBubble'
 import TypingIndicator from './TypingIndicator'
 
-function ChatWindow({ messages, isTyping }) {
+function ChatWindow({ messages, isTyping, onRegenerate }) {
   const scrollRef = useRef(null)
+  const latestAssistantMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === 'assistant')
 
   useEffect(() => {
     const element = scrollRef.current
@@ -35,7 +38,16 @@ function ChatWindow({ messages, isTyping }) {
       ) : (
         <div className="messages-container">
           {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
+            <MessageBubble
+                key={message.id}
+                message={message}
+                onRegenerate={
+                  message.id === latestAssistantMessage?.id && !isTyping
+                  ? onRegenerate
+                  : null
+                }
+                isRegenerating={isTyping}
+             />
           ))}
 
           {isTyping && <TypingIndicator />}

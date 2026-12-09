@@ -64,6 +64,50 @@ export async function createMessage(
   }
 }
 
+//reGenerate a message
+
+export async function updateAssistantMessage(
+  userId,
+  conversationId,
+  messageId,
+  content,
+  metadata = {}
+) {
+   const result = await pool.query(
+    `UPDATE messages AS m
+    SET content = $1,
+        metadata = $2
+    FROM conversations AS c
+    WHERE m.conversation_id = c.id
+      AND c.id = $3
+      AND c.user_id = $4
+      AND m.id = $5
+      AND m.role = 'assistant'
+      AND NOT EXISTS (
+  SELECT 1
+  FROM messages AS newer
+  WHERE newer.conversation_id = m.conversation_id
+    AND newer.created_at > m.created_at
+    AND COALESCE(newer.metadata->>'type', '') <> 'summary'
+)
+    RETURNING m.id, m.conversation_id, m.role,
+              m.content, m.metadata, m.created_at`,
+    [content, metadata, conversationId, userId, messageId]
+  )
+
+   if(result.rows.length === 0) {
+     return null
+   }
+
+   await pool.query(
+    `UPDATE conversations
+     SET updated_at = NOW()
+     WHERE id = $1 AND user_id = $2`,
+    [conversationId, userId]
+  )
+
+  return result.rows[0]
+}
 
 // Get conversation history
 export async function getConversationMessages(

@@ -23,6 +23,7 @@ function ChatApp() {
     selectConversation,
     deleteConversation,
     sendMessage,
+    regenerateMessage,
   } = useChat()
 
   const {
@@ -126,6 +127,7 @@ function ChatApp() {
         <ChatWindow
           messages={messages}
           isTyping={isTyping}
+          onRegenerate={regenerateMessage}
         />
 
         <footer className="chat-footer">

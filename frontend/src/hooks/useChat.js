@@ -5,6 +5,7 @@ import {
   createConversation,
   getMessages,
   sendMessageToBackend,
+  regenerateMessageOnBackend,
   deleteConversation as deleteConversationRequest,
 } from '../services/chatApi'
 
@@ -35,6 +36,7 @@ function useChat() {
   }, [])
 
   const createNewChat = () => {
+    if (isTyping) return
     setActiveConversationId(null)
     setMessages([])
     setInput('')
@@ -148,6 +150,43 @@ function useChat() {
     }
   }
 
+
+  const regenerateMessage = async (messageId) => {
+  if (isTyping || !activeConversationId) return
+
+  setError('')
+  setIsTyping(true)
+
+  try {
+    const result = await regenerateMessageOnBackend(
+      activeConversationId,
+      messageId
+    )
+
+    const updatedMessage = result.data?.assistantMessage
+
+    if (!updatedMessage) {
+      throw new Error('The server did not return the regenerated response.')
+    }
+
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === updatedMessage.id
+          ? updatedMessage
+          : message
+      )
+    )
+
+    setConnectionStatus('connected')
+  } catch (err) {
+    setError(err.message || 'Failed to regenerate response.')
+    setConnectionStatus(
+      err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+    )
+  } finally {
+    setIsTyping(false)
+  }
+}
   return {
     connectionStatus,
     conversations,
@@ -163,6 +202,7 @@ function useChat() {
     selectConversation,
     deleteConversation,
     sendMessage,
+    regenerateMessage,
   }
 }
 
