@@ -1,10 +1,12 @@
 
 import { useEffect, useState } from 'react'
+
 import {
   getConversations,
   createConversation,
   getMessages,
-  sendMessageToBackend,
+  sendMessageToBackendStream,
+  regenerateMessageOnBackendStream,
   deleteConversation as deleteConversationRequest,
 } from '../services/chatApi'
 
@@ -15,14 +17,19 @@ function useChat() {
   const [input, setInput] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const [error, setError] = useState('')
+  const [connectionStatus, setConnectionStatus] = useState('checking')
 
   useEffect(() => {
     const loadConversations = async () => {
       try {
         const result = await getConversations()
         setConversations(result.conversations || [])
+        setConnectionStatus('connected')
       } catch (err) {
         setError(err.message)
+        setConnectionStatus(
+          err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+        )
       }
     }
 
@@ -30,6 +37,8 @@ function useChat() {
   }, [])
 
   const createNewChat = () => {
+    if (isTyping) return
+
     setActiveConversationId(null)
     setMessages([])
     setInput('')
@@ -47,8 +56,12 @@ function useChat() {
     try {
       const result = await getMessages(conversationId)
       setMessages(result.data || [])
+      setConnectionStatus('connected')
     } catch (err) {
       setError(err.message)
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
     }
   }
 
@@ -59,6 +72,7 @@ function useChat() {
 
     try {
       await deleteConversationRequest(conversationId)
+      setConnectionStatus('connected')
 
       setConversations((previous) =>
         previous.filter((conversation) => conversation.id !== conversationId)
@@ -71,6 +85,9 @@ function useChat() {
       }
     } catch (err) {
       setError(err.message || 'Failed to delete conversation.')
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
     }
   }
 
@@ -87,6 +104,14 @@ function useChat() {
       id: crypto.randomUUID(),
       role: 'user',
       content,
+      created_at: new Date().toISOString(),
+    }
+
+    const temporaryAssistantMessage = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      created_at: new Date().toISOString(),
     }
 
     setMessages((previous) => [...previous, temporaryMessage])
@@ -108,7 +133,33 @@ function useChat() {
         setConversations((previous) => [conversation, ...previous])
       }
 
-      const result = await sendMessageToBackend(conversationId, content)
+      let hasReceivedChunk = false
+
+      const result = await sendMessageToBackendStream(
+        conversationId,
+        content,
+        (chunk) => {
+          if (!hasReceivedChunk) {
+            hasReceivedChunk = true
+
+            setMessages((previous) => [
+              ...previous,
+              temporaryAssistantMessage,
+            ])
+          }
+
+          setMessages((previous) =>
+            previous.map((message) =>
+              message.id === temporaryAssistantMessage.id
+                ? {
+                    ...message,
+                    content: message.content + chunk,
+                  }
+                : message
+            )
+          )
+        }
+      )
 
       const userMessage = result.data?.userMessage
       const assistantMessage = result.data?.assistantMessage
@@ -117,19 +168,113 @@ function useChat() {
         throw new Error('The server did not return an AI response.')
       }
 
+      setConnectionStatus('connected')
+
       setMessages((previous) => [
-        ...previous.filter((message) => message.id !== temporaryMessage.id),
+        ...previous.filter(
+          (message) =>
+            message.id !== temporaryMessage.id &&
+            message.id !== temporaryAssistantMessage.id
+        ),
         userMessage || temporaryMessage,
         assistantMessage,
       ])
     } catch (err) {
       setError(err.message || 'Failed to send message.')
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
+
+      setMessages((previous) =>
+        previous.filter(
+          (message) => message.id !== temporaryAssistantMessage.id
+        )
+      )
+    } finally {
+      setIsTyping(false)
+    }
+  }
+
+  const regenerateMessage = async (messageId) => {
+    if (isTyping || !activeConversationId) return
+
+    setError('')
+    setIsTyping(true)
+
+    const originalMessage = messages.find(
+      (message) => message.id === messageId
+    )
+
+    if (!originalMessage) {
+      setIsTyping(false)
+      setError('Assistant message not found.')
+      return
+    }
+
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === messageId
+          ? { ...message, content: '' }
+          : message
+      )
+    )
+
+    try {
+      const result = await regenerateMessageOnBackendStream(
+        activeConversationId,
+        messageId,
+        (chunk) => {
+          setMessages((previous) =>
+            previous.map((message) =>
+              message.id === messageId
+                ? {
+                    ...message,
+                    content: message.content + chunk,
+                  }
+                : message
+            )
+          )
+        }
+      )
+
+      const updatedMessage = result.data?.assistantMessage
+
+      if (!updatedMessage) {
+        throw new Error(
+          'The server did not return the regenerated response.'
+        )
+      }
+
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === updatedMessage.id
+            ? updatedMessage
+            : message
+        )
+      )
+
+      setConnectionStatus('connected')
+    } catch (err) {
+      setError(err.message || 'Failed to regenerate response.')
+      setConnectionStatus(
+        err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
+      )
+
+
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === messageId
+            ? originalMessage
+            : message
+        )
+      )
     } finally {
       setIsTyping(false)
     }
   }
 
   return {
+    connectionStatus,
     conversations,
     setConversations,
     activeConversationId,
@@ -143,6 +288,7 @@ function useChat() {
     selectConversation,
     deleteConversation,
     sendMessage,
+    regenerateMessage,
   }
 }
 

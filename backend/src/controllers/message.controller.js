@@ -1,6 +1,7 @@
 
 import {
   createMessage,
+  updateAssistantMessage,
   getConversationMessages,
   getRecentConversationMessages,
   markMessageFailed
@@ -17,7 +18,6 @@ import {
   trimMessagesToBudget
 } from "../services/token-budget.service.js";
 
-
 function isTokenLimitError(error) {
   if (error?.status === 429 || error?.status === 413) {
     return true;
@@ -29,6 +29,25 @@ function isTokenLimitError(error) {
 }
 
 const HISTORY_MESSAGE_LIMIT = 50;
+
+function startEventStream(res) {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+
+  res.flushHeaders();
+}
+
+function sendStreamEvent(res, event, data) {
+  res.write(
+    `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+  );
+}
+
+function isStreamingRequest(req) {
+  return req.headers.accept?.includes("text/event-stream") ?? false;
+}
 
 function selectHistory(history, summary) {
   const coversUntil = summary?.coversUntil
@@ -55,6 +74,38 @@ function selectHistory(history, summary) {
   return { kept, dropped };
 }
 
+function getErrorResponse(error, fallbackMessage) {
+  if (error?.code === "GROQ_NOT_CONFIGURED") {
+    return {
+      status: 503,
+      message: "AI service is not configured."
+    };
+  }
+
+  if (isTokenLimitError(error)) {
+    return {
+      status: 429,
+      message: "Token limit exceeded. Please try again later."
+    };
+  }
+
+  return {
+    status: 500,
+    message: fallbackMessage
+  };
+}
+
+function handleStreamError(res, error, fallbackMessage) {
+  const response = getErrorResponse(error, fallbackMessage);
+
+  sendStreamEvent(res, "error", {
+    success: false,
+    message: response.message
+  });
+
+  return res.end();
+}
+
 export async function createMessageController(req, res) {
   let userMessage = null;
   let assistantMessage = null;
@@ -77,7 +128,6 @@ export async function createMessageController(req, res) {
       });
     }
 
-
     userMessage = await createMessage(
       req.user.id,
       conversationId,
@@ -93,11 +143,12 @@ export async function createMessageController(req, res) {
       });
     }
 
-   await extractAndSaveMemories(
-        req.user.id,
-        content.trim(),
-        userMessage.id
+    await extractAndSaveMemories(
+      req.user.id,
+      content.trim(),
+      userMessage.id
     );
+
     const [history, summary] = await Promise.all([
       getRecentConversationMessages(
         req.user.id,
@@ -114,14 +165,26 @@ export async function createMessageController(req, res) {
       content
     }));
 
+    const isStreaming = isStreamingRequest(req);
+
+    if (isStreaming) {
+      startEventStream(res);
+    }
+
     const aiResponse = await runAgent(messages, {
       userId: req.user.id,
       conversationId,
       messageId: userMessage.id,
       historyMessageIds: kept.map((message) => message.id),
-      conversationSummary: summary?.content ?? null
+      conversationSummary: summary?.content ?? null,
+      ...(isStreaming && {
+        onChunk: (chunk) => {
+          sendStreamEvent(res, "chunk", {
+            content: chunk
+          });
+        }
+      })
     });
-
 
     assistantMessage = await createMessage(
       req.user.id,
@@ -134,14 +197,26 @@ export async function createMessageController(req, res) {
       }
     );
 
-    res.status(201).json({
-      success: true,
-      message: "AI response generated successfully.",
-      data: {
-        userMessage,
-        assistantMessage
-      }
-    });
+    if (isStreaming) {
+      sendStreamEvent(res, "done", {
+        success: true,
+        data: {
+          userMessage,
+          assistantMessage
+        }
+      });
+
+      res.end();
+    } else {
+      res.status(201).json({
+        success: true,
+        message: "AI response generated successfully.",
+        data: {
+          userMessage,
+          assistantMessage
+        }
+      });
+    }
 
     if (dropped.length >= TOKEN_BUDGETS.summaryMinMessages) {
       updateConversationSummary(
@@ -163,32 +238,32 @@ export async function createMessageController(req, res) {
       try {
         await markMessageFailed(req.user.id, userMessage.id);
       } catch (markError) {
-        console.error("Failed to mark message as failed:", markError.message);
+        console.error(
+          "Failed to mark message as failed:",
+          markError.message
+        );
       }
     }
 
-    if (error?.code === "GROQ_NOT_CONFIGURED") {
-      return res.status(503).json({
-        success: false,
-        message: "AI service is not configured."
-      });
+    if (res.headersSent) {
+      return handleStreamError(
+        res,
+        error,
+        "Failed to process message."
+      );
     }
 
-    if (isTokenLimitError(error)) {
-      return res.status(429).json({
-        success: false,
-        message: "Token limit exceeded. Please try again later."
-      });
-    }
+    const response = getErrorResponse(
+      error,
+      "Failed to process message."
+    );
 
-    return res.status(500).json({
+    return res.status(response.status).json({
       success: false,
-      message: "Failed to process message."
+      message: response.message
     });
   }
 }
-
-
 
 export async function getMessagesController(req, res) {
   try {
@@ -210,6 +285,144 @@ export async function getMessagesController(req, res) {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch messages."
+    });
+  }
+}
+
+export async function regenerateMessageController(req, res) {
+  try {
+    const userId = req.user.id;
+    const { conversationId, messageId } = req.params;
+
+    const [history, summary] = await Promise.all([
+      getRecentConversationMessages(
+        userId,
+        conversationId,
+        HISTORY_MESSAGE_LIMIT
+      ),
+      getConversationSummary(userId, conversationId)
+    ]);
+
+    if (history.length < 2) {
+      return res.status(404).json({
+        success: false,
+        message: "Message history not found."
+      });
+    }
+
+    const assistantMessage = history[history.length - 1];
+    const previousMessage = history[history.length - 2];
+
+    if (
+      assistantMessage.id !== messageId ||
+      assistantMessage.role !== "assistant" ||
+      previousMessage.role !== "user"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Only the latest assistant response can be regenerated."
+      });
+    }
+
+    const originalUserMessage = previousMessage;
+    const previousHistory = history.slice(0, -1);
+
+    const { kept } = selectHistory(previousHistory, summary);
+
+    const messages = [
+      ...kept.filter((message) => message.id !== originalUserMessage.id),
+      originalUserMessage
+    ].map(({ role, content }) => ({
+      role,
+      content
+    }));
+
+    const isStreaming = isStreamingRequest(req);
+
+    if (isStreaming) {
+      startEventStream(res);
+    }
+
+    const aiResponse = await runAgent(messages, {
+      userId,
+      conversationId,
+      messageId: originalUserMessage.id,
+      historyMessageIds: kept.map((message) => message.id),
+      conversationSummary: summary?.content ?? null,
+      ...(isStreaming && {
+        onChunk: (chunk) => {
+          sendStreamEvent(res, "chunk", {
+            content: chunk
+          });
+        }
+      })
+    });
+
+    const updatedMessage = await updateAssistantMessage(
+      userId,
+      conversationId,
+      messageId,
+      aiResponse.content,
+      {
+        usage: aiResponse.usage,
+        finishReason: aiResponse.finishReason
+      }
+    );
+
+    if (!updatedMessage) {
+      if (isStreaming) {
+        sendStreamEvent(res, "error", {
+          success: false,
+          message: "Assistant message could not be updated."
+        });
+
+        return res.end();
+      }
+
+      return res.status(404).json({
+        success: false,
+        message: "Assistant message could not be updated."
+      });
+    }
+
+    if (isStreaming) {
+      sendStreamEvent(res, "done", {
+        success: true,
+        data: {
+          assistantMessage: updatedMessage
+        }
+      });
+
+      return res.end();
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "AI response regenerated successfully.",
+      data: {
+        assistantMessage: updatedMessage
+      }
+    });
+
+  } catch (error) {
+    console.error("Regenerate message error:", error);
+
+    if (res.headersSent) {
+      return handleStreamError(
+        res,
+        error,
+        "Failed to regenerate response."
+      );
+    }
+
+    const response = getErrorResponse(
+      error,
+      "Failed to regenerate response."
+    );
+
+    return res.status(response.status).json({
+      success: false,
+      message: response.message
     });
   }
 }

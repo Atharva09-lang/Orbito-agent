@@ -18,10 +18,12 @@ function ChatApp() {
     setInput,
     isTyping,
     error,
+    connectionStatus,
     createNewChat,
     selectConversation,
     deleteConversation,
     sendMessage,
+    regenerateMessage,
   } = useChat()
 
   const {
@@ -31,6 +33,18 @@ function ChatApp() {
     cancel,
     refreshReminders,
   } = useReminders()
+
+  const statusText = isTyping
+    ? 'Thinking...'
+    : connectionStatus === 'checking'
+      ? 'Checking...'
+      : connectionStatus === 'connected'
+        ? 'Server Connected'
+        : 'Server Offline'
+
+  const statusClass = isTyping
+    ? 'thinking'
+    : connectionStatus
 
   return (
     <div className="app-container">
@@ -87,9 +101,13 @@ function ChatApp() {
             {activeConversationId ? 'Conversation' : 'New Conversation'}
           </span>
 
-          <span className="status">
+          <span
+            className={`status status-${statusClass}`}
+            role="status"
+            aria-live="polite"
+          >
             <span className="pulse-dot" />
-            AI Ready
+            {statusText}
           </span>
         </header>
 
@@ -109,6 +127,7 @@ function ChatApp() {
         <ChatWindow
           messages={messages}
           isTyping={isTyping}
+          onRegenerate={regenerateMessage}
         />
 
         <footer className="chat-footer">

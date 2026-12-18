@@ -10,3 +10,8 @@ export const createMessageSchema = z.object({
   role: z.literal("user").optional(),
   metadata: z.record(z.string(), z.unknown()).optional().default({})
 }).strict();
+
+export const regenerateMessageParamsSchema = z.object({
+  conversationId: z.uuid(),
+  messageId: z.uuid()
+});

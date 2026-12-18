@@ -4,7 +4,8 @@ import { rateLimit } from "express-rate-limit";
 
 import {
   createMessageController,
-  getMessagesController
+  getMessagesController,
+  regenerateMessageController
 } from "../controllers/message.controller.js";
 
 import { verifyToken } from "../middleware/auth.middleware.js";
@@ -12,7 +13,8 @@ import { validate } from "../middleware/validate.middleware.js";
 
 import {
   createMessageSchema,
-  messageParamsSchema
+  messageParamsSchema,
+  regenerateMessageParamsSchema
 } from "../validators/message.validator.js";
 
 const router = Router();
@@ -36,6 +38,14 @@ router.post(
   validate(messageParamsSchema, "params"),
   validate(createMessageSchema),
   createMessageController
+);
+
+router.post(
+  "/:conversationId/:messageId/regenerate",
+  verifyToken,
+  messageRateLimiter,
+  validate(regenerateMessageParamsSchema, "params"),
+  regenerateMessageController
 );
 
 router.get(
