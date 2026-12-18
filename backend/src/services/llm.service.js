@@ -159,16 +159,8 @@ function logTokenUsage({ purpose, status, usage, headers, error, estimatedPrompt
     console.error("[Groq Usage] Logging failed:", logError.message);
   }
 }
-
-export async function generateResponse(messages, tools = [], options = {}) {
-  if (!Array.isArray(messages) || messages.length === 0) {
-    throw new Error("Messages must be a non-empty array");
-  }
-
-  const purpose = options.purpose || "unspecified";
-  const estimatedPromptTokens = estimateMessagesTokens(messages, tools);
-
-  const request = {
+function buildRequest(messages, tools = [], options = {}, stream = false) {
+  return {
     model: MODEL,
     messages,
     ...(tools.length > 0 && {
@@ -181,10 +173,24 @@ export async function generateResponse(messages, tools = [], options = {}) {
     ...(options.reasoningEffort && {
       reasoning_effort: options.reasoningEffort
     }),
-    ...(options.responseFormat && {
+    ...(!stream && options.responseFormat && {
       response_format: options.responseFormat
+    }),
+    ...(stream && {
+      stream: true,
+      stream_options: { include_usage: true }
     })
   };
+}
+export async function generateResponse(messages, tools = [], options = {}) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new Error("Messages must be a non-empty array");
+  }
+
+  const purpose = options.purpose || "unspecified";
+  const estimatedPromptTokens = estimateMessagesTokens(messages, tools);
+
+  const request = buildRequest(messages, tools, options);
 
   await paceRequest(
     purpose,
@@ -244,3 +250,131 @@ export async function generateResponse(messages, tools = [], options = {}) {
     usage: response.usage ?? null
   };
 }
+
+
+function collectToolCall(toolCalls, delta) {
+  const index = delta.index;
+
+  if (!toolCalls[index]) {
+    toolCalls[index] = {
+      id: "",
+      type: "function",
+      function: {
+        name: "",
+        arguments: ""
+      }
+    };
+  }
+
+  const toolCall = toolCalls[index];
+
+  if (delta.id) {
+    toolCall.id = delta.id;
+  }
+
+  if (delta.type) {
+    toolCall.type = delta.type;
+  }
+
+  if (delta.function?.name) {
+    toolCall.function.name += delta.function.name;
+  }
+
+  if (delta.function?.arguments) {
+    toolCall.function.arguments += delta.function.arguments;
+  }
+}
+
+export async function streamResponse(messages, onChunk, options = {}) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new Error("Messages must be a non-empty array");
+  }
+
+  if (typeof onChunk !== "function") {
+    throw new Error("onChunk must be a function");
+  }
+
+  const tools = options.tools ?? [];
+
+  if (!Array.isArray(tools)) {
+    throw new Error("Tools must be an array");
+  }
+
+  const purpose = options.purpose || "streaming_response";
+  const estimatedPromptTokens = estimateMessagesTokens(messages, tools);
+
+  await paceRequest(
+    purpose,
+    estimatedPromptTokens + (options.maxCompletionTokens ?? 0)
+  );
+
+  let content = "";
+  let usage = null;
+  let finishReason = null;
+
+  const toolCalls = [];
+
+  try {
+    const groq = getGroqClient();
+
+    const { data: stream, response: rawResponse } =
+      await groq.chat.completions
+        .create(buildRequest(messages, tools, options, true))
+        .withResponse();
+
+    for await (const chunk of stream) {
+      const choice = chunk.choices?.[0];
+      const delta = choice?.delta;
+
+      if (typeof delta?.content === "string" && delta.content.length > 0) {
+        content += delta.content;
+        onChunk(delta.content);
+      }
+
+      for (const toolDelta of delta?.tool_calls ?? []) {
+        collectToolCall(toolCalls, toolDelta);
+      }
+
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+
+      if (chunk.usage) {
+        usage = chunk.usage;
+      }
+    }
+
+    updateRateLimitState(rawResponse?.headers);
+
+    logTokenUsage({
+      purpose,
+      status: "success",
+      usage,
+      headers: rawResponse?.headers,
+      estimatedPromptTokens,
+      finishReason
+    });
+
+    return {
+      content,
+      toolCalls,
+      finishReason,
+      usage
+    };
+
+  } catch (error) {
+    updateRateLimitState(error?.headers);
+
+    logTokenUsage({
+      purpose,
+      status: "failed",
+      usage,
+      headers: error?.headers,
+      error,
+      estimatedPromptTokens
+    });
+
+    throw error;
+  }
+}
+
