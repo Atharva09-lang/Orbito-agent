@@ -1,4 +1,3 @@
-
 import { getApiToken } from './authClient'
 
 const API_BASE_URL =
@@ -41,6 +40,11 @@ async function apiRequest(endpoint, options = {}) {
     const data = await response.json().catch(() => null)
 
     if (!response.ok) {
+      if (response.status === 401 && attempt === 1) {
+        await wait(1500)
+        continue
+      }
+
       const error = new Error(
         data?.message ||
           data?.error ||
@@ -58,39 +62,48 @@ async function apiRequest(endpoint, options = {}) {
 }
 
 async function streamRequest(endpoint, options = {}, onChunk) {
-  const token = await getApiToken()
-
   let response
 
-  try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        ...options.headers,
-        Authorization: `Bearer ${token}`,
-      },
-    })
-  } catch {
-    const error = new Error('Unable to connect to the server.')
-    error.code = 'NETWORK_ERROR'
-    throw error
-  }
+  for (let attempt = 1; ; attempt++) {
+    const token = await getApiToken()
 
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
+    try {
+      response = await fetch(`${API_BASE_URL}${endpoint}`, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...options.headers,
+          Authorization: `Bearer ${token}`,
+        },
+      })
+    } catch {
+      const error = new Error('Unable to connect to the server.')
+      error.code = 'NETWORK_ERROR'
+      throw error
+    }
 
-    const error = new Error(
-      data?.message ||
-        data?.error ||
-        `Request failed (${response.status})`
-    )
+    if (!response.ok) {
+      const data = await response.json().catch(() => null)
 
-    error.status = response.status
-    error.code = data?.code
+      if (response.status === 401 && attempt === 1) {
+        await wait(1500)
+        continue
+      }
 
-    throw error
+      const error = new Error(
+        data?.message ||
+          data?.error ||
+          `Request failed (${response.status})`
+      )
+
+      error.status = response.status
+      error.code = data?.code
+
+      throw error
+    }
+
+    break
   }
 
   if (!response.body) {
