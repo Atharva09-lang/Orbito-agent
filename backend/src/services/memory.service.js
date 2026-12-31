@@ -142,7 +142,8 @@ function formatCandidates(candidates) {
 export async function extractAndSaveMemories(
   userId,
   message,
-  sourceMessageId
+  sourceMessageId,
+  provider
 ) {
   if (!userId || !message || !sourceMessageId) {
     return [];
@@ -177,7 +178,8 @@ export async function extractAndSaveMemories(
       purpose: "memory_extraction",
       maxCompletionTokens: TOKEN_BUDGETS.memoryCompletion,
       reasoningEffort: "low",
-      responseFormat: { type: "json_object" }
+      responseFormat: { type: "json_object" },
+      provider
     });
 
     const parsed = parseExtractionResult(result.content);

@@ -33,10 +33,7 @@ async function apiRequest(endpoint, options = {}) {
         continue
       }
 
-      const error = new Error(
-        'Unable to reach the server. Please try again in a moment.'
-      )
-
+      const error = new Error('Unable to connect to the server.')
       error.code = 'NETWORK_ERROR'
       throw error
     }
@@ -44,158 +41,159 @@ async function apiRequest(endpoint, options = {}) {
     const data = await response.json().catch(() => null)
 
     if (!response.ok) {
-      if (response.status === 401 && attempt === 1) {
-        await wait(1500)
-        continue
-      }
-
-      throw new Error(
-        data?.message || data?.error || 'Something went wrong.'
+      const error = new Error(
+        data?.message ||
+          data?.error ||
+          `Request failed (${response.status})`
       )
+
+      error.status = response.status
+      error.code = data?.code
+
+      throw error
     }
 
     return data
   }
 }
 
+async function streamRequest(endpoint, options = {}, onChunk) {
+  const token = await getApiToken()
 
-function parseSSEFrame(frame, onChunk) {
-  let event = 'message'
-  const dataLines = []
-
-  for (const line of frame.split('\n')) {
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim()
-    } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart())
-    }
-  }
-
-  if (dataLines.length === 0) {
-    return null
-  }
-
-  let payload
+  let response
 
   try {
-    payload = JSON.parse(dataLines.join('\n'))
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...options.headers,
+        Authorization: `Bearer ${token}`,
+      },
+    })
   } catch {
-    throw new Error('Invalid streaming response from server.')
+    const error = new Error('Unable to connect to the server.')
+    error.code = 'NETWORK_ERROR'
+    throw error
   }
 
-  if (event === 'chunk') {
-    if (payload.content) {
-      onChunk(payload.content)
-    }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
 
-    return null
+    const error = new Error(
+      data?.message ||
+        data?.error ||
+        `Request failed (${response.status})`
+    )
+
+    error.status = response.status
+    error.code = data?.code
+
+    throw error
   }
 
-  if (event === 'error') {
-    throw new Error(payload.message || 'Streaming request failed.')
-  }
-
-  if (event === 'done') {
-    return payload
-  }
-
-  return null
-}
-
-
-async function readEventStream(response, onChunk) {
   if (!response.body) {
-    throw new Error('Streaming is not supported by this response.')
+    throw new Error('Streaming response body is unavailable.')
   }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
 
   let buffer = ''
+  let result = null
+
+  const processEvent = (eventText) => {
+    const lines = eventText.split(/\r?\n/)
+
+    let eventName = 'message'
+    const dataLines = []
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim())
+      }
+    }
+
+    if (!dataLines.length) return
+
+    let payload
+
+    try {
+      payload = JSON.parse(dataLines.join('\n'))
+    } catch {
+      throw new Error('Invalid streaming response received.')
+    }
+
+    if (eventName === 'error') {
+      const error = new Error(
+        payload.message ||
+          'AI provider failed to generate a response.'
+      )
+
+      error.code = payload.code
+      throw error
+    }
+
+    if (eventName === 'chunk') {
+      if (typeof payload.content === 'string') {
+        onChunk?.(payload.content)
+      }
+
+      return
+    }
+
+    if (eventName === 'done') {
+      if (!payload.success) {
+        throw new Error(
+          payload.message || 'AI response generation failed.'
+        )
+      }
+
+      result = payload.data
+    }
+  }
 
   try {
     while (true) {
       const { value, done } = await reader.read()
 
-      if (done) {
-        break
-      }
+      if (done) break
 
       buffer += decoder.decode(value, { stream: true })
-      buffer = buffer.replace(/\r\n/g, '\n')
 
-      let boundary
+      const events = buffer.split(/\r?\n\r?\n/)
 
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const frame = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
+      buffer = events.pop() || ''
 
-        const result = parseSSEFrame(frame, onChunk)
-
-        if (result) {
-          return result
-        }
+      for (const event of events) {
+        processEvent(event)
       }
     }
 
     buffer += decoder.decode()
-    buffer = buffer.replace(/\r\n/g, '\n')
 
     if (buffer.trim()) {
-      const result = parseSSEFrame(buffer, onChunk)
-
-      if (result) {
-        return result
-      }
+      processEvent(buffer)
     }
-
-    throw new Error('Stream ended before completion.')
   } finally {
     reader.releaseLock()
   }
-}
 
-async function streamRequest(endpoint, options, onChunk) {
-  for (let attempt = 1; ; attempt++) {
-    const token = await getApiToken()
+  if (!result) {
+    throw new Error(
+      'The server did not send a completed AI response.'
+    )
+  }
 
-    let response
-
-    try {
-      response = await fetch(`${API_BASE_URL}${endpoint}`, {
-        ...options,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...options.headers,
-          Authorization: `Bearer ${token}`,
-        },
-      })
-    } catch {
-      const error = new Error(
-        'Unable to reach the server. Please try again in a moment.'
-      )
-
-      error.code = 'NETWORK_ERROR'
-      throw error
-    }
-
-    if (!response.ok) {
-      const data = await response.json().catch(() => null)
-
-      if (response.status === 401 && attempt === 1) {
-        await wait(1500)
-        continue
-      }
-
-      throw new Error(
-        data?.message || data?.error || 'Something went wrong.'
-      )
-    }
-
-    return readEventStream(response, onChunk)
+  return {
+    data: result,
   }
 }
+
+
 
 export const getConversations = () =>
   apiRequest('/conversations')
@@ -209,21 +207,48 @@ export const createConversation = (title) =>
 export const getMessages = (conversationId) =>
   apiRequest(`/messages/${conversationId}`)
 
-export const sendMessageToBackend = (conversationId, content) =>
+export const deleteConversation = (conversationId) =>
+  apiRequest(`/conversations/${conversationId}`, {
+    method: 'DELETE',
+  })
+
+
+
+export const sendMessageToBackend = (
+  conversationId,
+  content,
+  provider = 'groq'
+) =>
   apiRequest(`/messages/${conversationId}`, {
     method: 'POST',
     body: JSON.stringify({
       content,
       role: 'user',
       metadata: {},
+      provider,
     }),
   })
+
+export const regenerateMessageOnBackend = (
+  conversationId,
+  messageId,
+  provider = 'groq'
+) =>
+  apiRequest(
+    `/messages/${conversationId}/${messageId}/regenerate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    }
+  )
+
 
 
 export const sendMessageToBackendStream = (
   conversationId,
   content,
-  onChunk
+  onChunk,
+  provider = 'groq'
 ) =>
   streamRequest(
     `/messages/${conversationId}`,
@@ -233,39 +258,29 @@ export const sendMessageToBackendStream = (
         content,
         role: 'user',
         metadata: {},
+        provider,
       }),
     },
     onChunk
   )
 
-export const regenerateMessageOnBackend = (
-  conversationId,
-  messageId
-) =>
-  apiRequest(
-    `/messages/${conversationId}/${messageId}/regenerate`,
-    {
-      method: 'POST',
-    }
-  )
-
-
 export const regenerateMessageOnBackendStream = (
   conversationId,
   messageId,
-  onChunk
+  onChunk,
+  provider = 'groq'
 ) =>
   streamRequest(
     `/messages/${conversationId}/${messageId}/regenerate`,
     {
       method: 'POST',
+      body: JSON.stringify({ provider }),
     },
     onChunk
   )
 
-export const deleteConversation = (conversationId) =>
-  apiRequest(`/conversations/${conversationId}`, {
-    method: 'DELETE',
-  })
+
+
+export { apiRequest, streamRequest }
 
 export default apiRequest

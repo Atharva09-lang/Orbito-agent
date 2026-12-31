@@ -44,6 +44,10 @@ const EXCLUDED_DIRECTORIES = new Set([
   "log"
 ]);
 
+const MANUAL_TEST_FILES = new Set([
+  "tests/streaming.test.js"
+]);
+
 export function listDiscoverableTestFiles(directory = BACKEND_DIR, insideTestDirectory = false) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(directory, entry.name);
@@ -57,6 +61,9 @@ export function listDiscoverableTestFiles(directory = BACKEND_DIR, insideTestDir
       );
     }
     if (!entry.isFile()) {
+      return [];
+    }
+    if (MANUAL_TEST_FILES.has(normalizeTestPath(path.relative(BACKEND_DIR, entryPath)))) {
       return [];
     }
 

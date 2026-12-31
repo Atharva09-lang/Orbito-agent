@@ -171,6 +171,7 @@ test("message controller returns 503 when Groq is not configured", () => {
     const req = {
       user: { id: userId },
       params: { conversationId },
+      headers: {},
       body: { content: "Hello" }
     };
     const res = {

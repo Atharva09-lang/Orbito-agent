@@ -48,7 +48,8 @@ export async function updateConversationSummary(
   userId,
   conversationId,
   previousSummary,
-  droppedMessages
+  droppedMessages,
+  provider
 ) {
   if (!Array.isArray(droppedMessages) || droppedMessages.length === 0) {
     return null;
@@ -76,7 +77,8 @@ export async function updateConversationSummary(
     ], [], {
       purpose: "conversation_summary",
       maxCompletionTokens: TOKEN_BUDGETS.summaryCompletion,
-      reasoningEffort: "low"
+      reasoningEffort: "low",
+      provider
     });
 
     const content = String(result.content || "").trim();
