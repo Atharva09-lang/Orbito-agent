@@ -19,6 +19,8 @@ function ChatApp() {
     isTyping,
     error,
     connectionStatus,
+    selectedProvider,
+    setSelectedProvider,
     createNewChat,
     selectConversation,
     deleteConversation,
@@ -137,6 +139,8 @@ function ChatApp() {
             onSend={sendMessage}
             onReminderCreated={refreshReminders}
             disabled={isTyping}
+            selectedProvider={selectedProvider}
+            onProviderChange={setSelectedProvider}
           />
 
           <p className="disclaimer">

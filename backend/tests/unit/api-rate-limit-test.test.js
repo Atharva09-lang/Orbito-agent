@@ -18,6 +18,7 @@ function runRateLimit(port) {
     cwd: BACKEND_DIR,
     env: {
       ...process.env,
+      FORCE_COLOR: "0",
       TEST_API_URL: `http://127.0.0.1:${port}/api`
     },
     stdio: ["ignore", "pipe", "pipe"]

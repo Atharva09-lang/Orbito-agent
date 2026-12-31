@@ -8,6 +8,7 @@ export const messageParamsSchema = z.object({
 export const createMessageSchema = z.object({
   content: z.string().trim().min(1).max(10000),
   role: z.literal("user").optional(),
+  provider: z.enum(["groq", "nvidia", "gemini"]).optional().default("groq"),
   metadata: z.record(z.string(), z.unknown()).optional().default({})
 }).strict();
 

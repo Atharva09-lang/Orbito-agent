@@ -18,6 +18,7 @@ function useChat() {
   const [isTyping, setIsTyping] = useState(false)
   const [error, setError] = useState('')
   const [connectionStatus, setConnectionStatus] = useState('checking')
+  const [selectedProvider, setSelectedProvider] = useState('groq')
 
   useEffect(() => {
     const loadConversations = async () => {
@@ -75,7 +76,9 @@ function useChat() {
       setConnectionStatus('connected')
 
       setConversations((previous) =>
-        previous.filter((conversation) => conversation.id !== conversationId)
+        previous.filter(
+          (conversation) => conversation.id !== conversationId
+        )
       )
 
       if (activeConversationId === conversationId) {
@@ -158,7 +161,8 @@ function useChat() {
                 : message
             )
           )
-        }
+        },
+        selectedProvider
       )
 
       const userMessage = result.data?.userMessage
@@ -234,7 +238,8 @@ function useChat() {
                 : message
             )
           )
-        }
+        },
+        selectedProvider
       )
 
       const updatedMessage = result.data?.assistantMessage
@@ -260,7 +265,6 @@ function useChat() {
         err.code === 'NETWORK_ERROR' ? 'offline' : 'connected'
       )
 
-
       setMessages((previous) =>
         previous.map((message) =>
           message.id === messageId
@@ -284,6 +288,8 @@ function useChat() {
     isTyping,
     setIsTyping,
     error,
+    selectedProvider,
+    setSelectedProvider,
     createNewChat,
     selectConversation,
     deleteConversation,

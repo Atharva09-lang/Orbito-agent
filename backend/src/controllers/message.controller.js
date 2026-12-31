@@ -18,17 +18,29 @@ import {
   trimMessagesToBudget
 } from "../services/token-budget.service.js";
 
+const HISTORY_MESSAGE_LIMIT = 50;
+
+const SUPPORTED_PROVIDERS = ["groq", "nvidia", "gemini"];
+
+function validateProvider(provider) {
+  return (
+    typeof provider === "string" &&
+    SUPPORTED_PROVIDERS.includes(provider)
+  );
+}
+
 function isTokenLimitError(error) {
   if (error?.status === 429 || error?.status === 413) {
     return true;
   }
 
-  const details = `${error?.code ?? ""} ${error?.type ?? ""} ${error?.message ?? ""}`;
+  const details =
+    `${error?.code ?? ""} ${error?.type ?? ""} ${error?.message ?? ""}`;
 
-  return /rate_limit|context_length|request_too_large|tokens? per|token limit/i.test(details);
+  return /rate_limit|context_length|request_too_large|tokens? per|token limit/i.test(
+    details
+  );
 }
-
-const HISTORY_MESSAGE_LIMIT = 50;
 
 function startEventStream(res) {
   res.setHeader("Content-Type", "text/event-stream");
@@ -54,11 +66,13 @@ function selectHistory(history, summary) {
     ? new Date(summary.coversUntil).getTime()
     : null;
 
-  const unsummarized = coversUntil === null
-    ? history
-    : history.filter(
-      (message) => new Date(message.created_at).getTime() > coversUntil
-    );
+  const unsummarized =
+    coversUntil === null
+      ? history
+      : history.filter(
+          (message) =>
+            new Date(message.created_at).getTime() > coversUntil
+        );
 
   const { kept, dropped, usedTokens } = trimMessagesToBudget(
     unsummarized,
@@ -67,15 +81,19 @@ function selectHistory(history, summary) {
 
   console.log(
     `[History] Sending ${kept.length} of ${history.length} messages ` +
-    `(~${usedTokens} estimated tokens, budget ${TOKEN_BUDGETS.history}, ` +
-    `summary: ${summary ? "yes" : "no"}, newly dropped: ${dropped.length})`
+      `(~${usedTokens} estimated tokens, budget ${TOKEN_BUDGETS.history}, ` +
+      `summary: ${summary ? "yes" : "no"}, newly dropped: ${dropped.length})`
   );
 
   return { kept, dropped };
 }
 
 function getErrorResponse(error, fallbackMessage) {
-  if (error?.code === "GROQ_NOT_CONFIGURED") {
+  if (
+    error?.code === "GROQ_NOT_CONFIGURED" ||
+    error?.code === "NVIDIA_NOT_CONFIGURED" ||
+    error?.code === "GEMINI_NOT_CONFIGURED"
+  ) {
     return {
       status: 503,
       message: "AI service is not configured."
@@ -90,7 +108,9 @@ function getErrorResponse(error, fallbackMessage) {
   }
 
   return {
-    status: 500,
+    status: error?.status >= 400 && error?.status < 600
+      ? error.status
+      : 500,
     message: fallbackMessage
   };
 }
@@ -111,7 +131,13 @@ export async function createMessageController(req, res) {
   let assistantMessage = null;
 
   try {
-    const { content, role = "user", metadata = {} } = req.body;
+    const {
+      content,
+      role = "user",
+      metadata = {},
+      provider = "groq"
+    } = req.body;
+
     const conversationId = req.params.conversationId;
 
     if (role !== "user") {
@@ -125,6 +151,13 @@ export async function createMessageController(req, res) {
       return res.status(400).json({
         success: false,
         message: "Message content is required."
+      });
+    }
+
+    if (!validateProvider(provider)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid AI provider selected."
       });
     }
 
@@ -146,7 +179,8 @@ export async function createMessageController(req, res) {
     await extractAndSaveMemories(
       req.user.id,
       content.trim(),
-      userMessage.id
+      userMessage.id,
+      provider
     );
 
     const [history, summary] = await Promise.all([
@@ -177,6 +211,7 @@ export async function createMessageController(req, res) {
       messageId: userMessage.id,
       historyMessageIds: kept.map((message) => message.id),
       conversationSummary: summary?.content ?? null,
+      provider,
       ...(isStreaming && {
         onChunk: (chunk) => {
           sendStreamEvent(res, "chunk", {
@@ -193,9 +228,14 @@ export async function createMessageController(req, res) {
       aiResponse.content,
       {
         usage: aiResponse.usage,
-        finishReason: aiResponse.finishReason
+        finishReason: aiResponse.finishReason,
+        provider
       }
     );
+
+    if (!assistantMessage) {
+      throw new Error("Assistant message could not be saved.");
+    }
 
     if (isStreaming) {
       sendStreamEvent(res, "done", {
@@ -223,9 +263,13 @@ export async function createMessageController(req, res) {
         req.user.id,
         conversationId,
         summary,
-        dropped
+        dropped,
+        provider
       ).catch((summaryError) => {
-        console.error("Summary update failed:", summaryError.message);
+        console.error(
+          "Summary update failed:",
+          summaryError.message
+        );
       });
     }
 
@@ -293,6 +337,7 @@ export async function regenerateMessageController(req, res) {
   try {
     const userId = req.user.id;
     const { conversationId, messageId } = req.params;
+    const { provider: requestProvider } = req.body ?? {};
 
     const [history, summary] = await Promise.all([
       getRecentConversationMessages(
@@ -324,13 +369,27 @@ export async function regenerateMessageController(req, res) {
       });
     }
 
+    const provider =
+      requestProvider ??
+      assistantMessage.metadata?.provider ??
+      "groq";
+
+    if (!validateProvider(provider)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid AI provider selected."
+      });
+    }
+
     const originalUserMessage = previousMessage;
     const previousHistory = history.slice(0, -1);
 
     const { kept } = selectHistory(previousHistory, summary);
 
     const messages = [
-      ...kept.filter((message) => message.id !== originalUserMessage.id),
+      ...kept.filter(
+        (message) => message.id !== originalUserMessage.id
+      ),
       originalUserMessage
     ].map(({ role, content }) => ({
       role,
@@ -349,6 +408,7 @@ export async function regenerateMessageController(req, res) {
       messageId: originalUserMessage.id,
       historyMessageIds: kept.map((message) => message.id),
       conversationSummary: summary?.content ?? null,
+      provider,
       ...(isStreaming && {
         onChunk: (chunk) => {
           sendStreamEvent(res, "chunk", {
@@ -365,7 +425,8 @@ export async function regenerateMessageController(req, res) {
       aiResponse.content,
       {
         usage: aiResponse.usage,
-        finishReason: aiResponse.finishReason
+        finishReason: aiResponse.finishReason,
+        provider
       }
     );
 
